@@ -548,6 +548,18 @@ button, input, select { font: inherit; color: inherit; }
 .tool-form .field-hint { display: block; }
 
 .section-pad { padding: 8px 20px 12px; }
+
+.tech-section { border-top: 1px solid var(--line); }
+.tech-head .tool-title { font-size: var(--fs-medium); }
+.tech-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
+    font-weight: 500;
+    cursor: pointer;
+}
+.tech-switch input:disabled + span { color: var(--muted); }
 .script-error { color: var(--error); }
 
 .facts {
