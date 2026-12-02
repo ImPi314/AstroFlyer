@@ -61,6 +61,18 @@ export function loadMission(mission) {
     render();
 }
 
+// Applies propagator settings changed elsewhere (the Technologies tab). Only the changed keys
+// are written into the inspector's draft, so other unapplied edits there are kept.
+export function setPropagator(propagator) {
+    const mission = store.get('mission');
+    const draft = draftOf('propagator');
+    for (const key of Object.keys(propagator)) {
+        if (!Object.is(propagator[key], mission.propagator[key])) draft[key] = propagator[key];
+    }
+    store.set({ mission: { ...mission, propagator: { ...propagator } } });
+    render();
+}
+
 // Applies every valid draft. Returns false and shows the errors if any draft is invalid.
 export function applyAll() {
     let ok = true;
