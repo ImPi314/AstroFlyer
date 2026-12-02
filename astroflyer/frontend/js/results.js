@@ -1,6 +1,7 @@
 // Turns the engine's /api/propagate payload into the one shape every view reads.
 // This is the only place that knows the payload's field names.
 
+import { technologyReport } from './technologies.js';
 import { elapsed } from './format.js';
 
 const DEG = Math.PI / 180;
@@ -158,6 +159,7 @@ export function fromPayload(payload) {
             finalCrosstrackM: Number(covariance.summary?.final_crosstrack_dispersion_m ?? NaN),
             stmDeterminant: Number(covariance.summary?.stm_determinant ?? NaN),
         },
+        technologies: technologyReport(payload),
         script: payload.script_workbench?.script_content ?? '',
         tle: payload.ccsds_interoperability?.tle_string ?? '',
         opm: payload.ccsds_interoperability?.opm_string ?? '',

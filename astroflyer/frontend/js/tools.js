@@ -10,6 +10,8 @@ import { startScriptRun } from './run.js';
 import { log } from './messages.js';
 import { elapsed, escapeHtml, icon, num, saveFile } from './format.js';
 import { token } from './views/colors.js';
+import { technologyState, withTechnology } from './technologies.js';
+import { setPropagator } from './inspector.js';
 
 const TOOLS = {
     analysis: [
@@ -18,13 +20,14 @@ const TOOLS = {
         ['targeting', 'Targeting'],
         ['radiation', 'Radiation'],
         ['covariance', 'Covariance'],
+        ['technologies', 'Technologies'],
     ],
     data: [
         ['script', 'Mission script'],
         ['export', 'Export'],
     ],
 };
-const PAGES = { events, access, targeting, radiation, covariance, script, export: exportPage };
+const PAGES = { events, access, targeting, radiation, covariance, technologies, script, export: exportPage };
 
 let root;
 let page;
@@ -50,6 +53,12 @@ export function mountTools(element) {
         if (event.key === 'Enter' && event.target.matches('tr[data-t]')) seek(Number(event.target.dataset.t));
     });
     page.addEventListener('change', (event) => {
+        if (event.target.name === 'technology') {
+            const prop = withTechnology(store.get('mission').propagator, event.target.value, event.target.checked);
+            setPropagator(prop);
+            log('info', technologyChangeNote(event.target.value, event.target.checked, prop));
+            return;
+        }
         if (event.target.name === 'event-filter') {
             eventFilter = event.target.value;
             render();
@@ -63,7 +72,7 @@ export function mountTools(element) {
         event.preventDefault();
         submitTargeting(event.target);
     });
-    store.on(['workspace', 'result'], render);
+    store.on(['workspace', 'result', 'mission'], render);
     store.on('run', (run) => {
         const button = page.querySelector('[data-action="script-views"]');
         if (button) button.disabled = run.status === 'running';
@@ -78,7 +87,7 @@ function render() {
     root.querySelector('.tool-tabs').innerHTML = TOOLS[workspace].map(([id, label]) =>
         `<button type="button" role="tab" data-tool="${id}" aria-selected="${id === current}" class="tool-tab">${label}</button>`).join('');
     const result = store.get('result');
-    const needsRun = current !== 'script';
+    const needsRun = !['script', 'technologies'].includes(current);
     if (needsRun && !result) {
         page.innerHTML = '<div class="empty"><p class="empty-title">No run yet</p><p>Press Run or F5. This tool works from the last run.</p></div>';
     } else if (result?.impact && closedOrbitTools.has(current)) {
@@ -353,6 +362,77 @@ function covariance(result) {
             ['Transition matrix determinant', num(c.stmDeterminant, 6)],
         ])}
         <p class="tool-lead">A determinant of exactly 1 means the uncertainty volume is preserved, as it should be with conservative forces only.</p>`;
+}
+
+// ---------- Technologies: covariance steering and ECR-MF ----------
+
+const METHOD_NAMES = { RKF78: 'Runge-Kutta-Fehlberg 7(8)', BS: 'Bulirsch-Stoer' };
+
+function technologyChangeNote(key, on, prop) {
+    if (key === 'steering') {
+        return on ? `Covariance steering on for the next run, with the ${METHOD_NAMES[prop.method]} integrator.` : 'Covariance steering off for the next run.';
+    }
+    return on ? `ECR-MF on for the next run, with the full force model at degree ${prop.gravity_degree}.` : 'ECR-MF off: the next run uses the same gravity degree on the whole orbit.';
+}
+
+function technologySwitch(key, title, state, lead) {
+    return `
+        <header class="tool-head tech-head">
+            <div>
+                <h3 class="tool-title">${title}</h3>
+                <p class="tool-lead">${lead}</p>
+                ${state.available ? '' : `<p class="tool-lead script-error">${escapeHtml(state.reason)}</p>`}
+            </div>
+            <label class="tech-switch">
+                <input type="checkbox" role="switch" name="technology" value="${key}" ${state.on ? 'checked' : ''} ${state.available || state.on ? '' : 'disabled'}>
+                <span>${state.on ? 'On' : 'Off'}</span>
+            </label>
+        </header>`;
+}
+
+// What the last run did, or why there is nothing to show.
+function technologyResult(result, on, report, render) {
+    if (!result) return '<p class="tool-lead section-pad muted">No run yet. Press Run or F5 to see what it does.</p>';
+    if (report) return render(report);
+    return `<p class="tool-lead section-pad muted">${on ? 'Turned on after the last run. Press Run or F5 to see what it does.' : 'Off in the last run.'}</p>`;
+}
+
+function technologies(result) {
+    const mission = store.get('mission');
+    const state = technologyState(mission);
+    const report = result?.technologies ?? { steering: null, ecrMf: null };
+    const alt = (km) => (km == null ? 'and above' : `${num(km)} km`);
+    return `
+        <header class="tool-head">
+            <div>
+                <h2 class="tool-title">Technologies</h2>
+                <p class="tool-lead">Two techniques of this propagator, each switched on or off for the next run. The same settings are in the inspector, under Propagator. Turning one on also picks the integrator or force model it needs.</p>
+            </div>
+        </header>
+        <section class="tech-section">
+            ${technologySwitch('steering', 'Covariance-steered stepping', state.steering,
+                'Limits each integration step so the propagated 1-sigma position uncertainty grows by at most 2 % per step. It needs the Runge-Kutta-Fehlberg 7(8) or Bulirsch-Stoer integrator and runs about three to five times slower. It bounds the uncertainty growth; it is not a general accuracy gain.')}
+            ${technologyResult(result, state.steering.on, report.steering, (s) => facts([
+                ['Steps taken', num(s.acceptedSteps)],
+                ['Shortened by the uncertainty cap', num(s.limitedSteps)],
+                ['Largest growth in one step', `${num(s.maxGrowthPct, 2)} %`],
+                ['Limit per step', `${num(s.limitPct, 2)} %`],
+            ]))}
+        </section>
+        <section class="tech-section">
+            ${technologySwitch('ecrMf', 'ECR-MF, certified multi-fidelity gravity', state.ecrMf,
+                'Lowers the gravity field degree with altitude, above 2,000 and 20,000 km, only as far as the omitted gravity stays below 1e-10 m/s². It needs the full force model and matters for fields above 8 x 8.')}
+            ${technologyResult(result, state.ecrMf.on, report.ecrMf, (e) => `
+                ${facts([
+                    ['Degree switches in the run', num(e.switches)],
+                    ['Largest omitted-gravity bound', `${e.maxBoundMs2.toExponential(2)} m/s²`],
+                    ['Certified limit', `${e.limitMs2.toExponential(1)} m/s²`],
+                ])}
+                <table class="data-table">
+                    <thead><tr><th scope="col">Altitude</th><th scope="col" class="num">Gravity degree</th><th scope="col" class="num">Omitted-gravity bound (m/s²)</th></tr></thead>
+                    <tbody>${e.tiers.map((t) => `<tr><td>${num(t.fromAltKm)} km ${t.toAltKm == null ? 'and above' : `to ${alt(t.toAltKm)}`}</td><td class="num">${t.degree}</td><td class="num">${t.boundMs2.toExponential(2)}</td></tr>`).join('')}</tbody>
+                </table>`)}
+        </section>`;
 }
 
 // ---------- Data: mission script and export ----------
